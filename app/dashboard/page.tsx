@@ -1,18 +1,9 @@
 "use client"
 import React, { useEffect, useMemo, useState } from "react"
+import Link from "next/link"
 import { BellRing, Check, Pencil, Plus, Target, Trash2, Wallet } from "lucide-react"
-type walletrow = {
-balance: number
-salary: number
-salary_day: number
-bills: number
-groceries: number
-petrol: number
-savings: number
-other: number
-last_confirmed_month: string | null
-}
-type goal = { id: number, name: string, target: number }
+import { type Expense, type Goal, type Wallet as WalletData, dayOf, heldBack, isoOf, orderGoals } from "@/lib/finance/engine"
+import { toExpense, toGoal, toWallet } from "@/lib/finance/rows"
 const fields = [
 { key: "balance", label: "Money in your account / wallet right now" },
 { key: "salary", label: "Monthly salary" },
@@ -32,56 +23,52 @@ const btnprimary = "h-11 px-5 rounded-xl bg-primary text-primary-foreground hove
 const cardclass = "rounded-2xl border border-border bg-card text-card-foreground p-6 sm:p-8 shadow-sm"
 const inr = (v: number) => new Intl.NumberFormat("en-IN", { maximumFractionDigits: 2 }).format(v)
 const tonum = (v: unknown) => Number(v) || 0
-const parsewallet = (w: Record<string, unknown>): walletrow => ({
-balance: tonum(w.balance),
-salary: tonum(w.salary),
-salary_day: tonum(w.salary_day),
-bills: tonum(w.bills),
-groceries: tonum(w.groceries),
-petrol: tonum(w.petrol),
-savings: tonum(w.savings),
-other: tonum(w.other),
-last_confirmed_month: (w.last_confirmed_month as string | null) ?? null,
-})
 export default function HomePage() {
-const [wallet, setwallet] = useState<walletrow | null>(null)
-const [goals, setgoals] = useState<goal[]>([])
+const [wallet, setwallet] = useState<WalletData | null>(null)
+const [expenses, setexpenses] = useState<Expense[]>([])
+const [goals, setgoals] = useState<Goal[]>([])
 const [loading, setloading] = useState(true)
 const [showsetup, setshowsetup] = useState(false)
 const [form, setform] = useState<formstate>(emptyform)
 const [addamount, setaddamount] = useState("")
 const [goalname, setgoalname] = useState("")
 const [goaltarget, setgoaltarget] = useState("")
+const [goaldeadline, setgoaldeadline] = useState("")
+const [goalpriority, setgoalpriority] = useState("2")
 const [dismissed, setdismissed] = useState(false)
 const [error, seterror] = useState("")
-const today = new Date()
-const monthkey = `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, "0")}`
+const [todaynum, settodaynum] = useState(0)
+const todayiso = isoOf(todaynum)
+const monthkey = todayiso.slice(0, 7)
+const dayofmonth = Number(todayiso.slice(8))
 const load = async () => {
-const [wres, gres] = await Promise.all([fetch("/api/wallet"), fetch("/api/goals")])
+settodaynum(dayOf(new Date()))
+const [wres, gres, eres] = await Promise.all([fetch("/api/wallet"), fetch("/api/goals"), fetch("/api/expenditure")])
 if (wres.ok) {
 const w = await wres.json()
-setwallet(w ? parsewallet(w) : null)
+setwallet(w ? toWallet(w) : null)
 }
 if (gres.ok) {
 const rows = await gres.json()
-setgoals(rows.map((r: Record<string, unknown>) => ({ id: tonum(r.id), name: String(r.name), target: tonum(r.target) })))
+setgoals(rows.map(toGoal))
 }
+if (eres.ok) setexpenses((await eres.json()).map(toExpense))
 setloading(false)
 }
 useEffect(() => {
 load()
 }, [])
-const reserved = wallet ? wallet.bills + wallet.groceries + wallet.petrol + wallet.savings + wallet.other : 0
+const reserved = wallet ? heldBack(wallet, expenses, todaynum) : 0
 const safe = wallet ? Math.max(0, wallet.balance - reserved) : 0
 const plan = useMemo(() => {
 let left = safe
-return goals.map((g) => {
+return orderGoals(goals).map((g) => {
 const used = Math.min(g.target, left)
 left -= used
 return { ...g, used, pct: (used / g.target) * 100, ready: used >= g.target }
 })
 }, [goals, safe])
-const salarydue = !!wallet && wallet.salary > 0 && today.getDate() >= wallet.salary_day && wallet.last_confirmed_month !== monthkey && !dismissed
+const salarydue = !!wallet && wallet.salary > 0 && dayofmonth >= wallet.salary_day && wallet.last_confirmed_month !== monthkey && !dismissed
 const openedit = () => {
 if (!wallet) return
 setform({
@@ -102,7 +89,7 @@ e.preventDefault()
 seterror("")
 const day = Math.floor(tonum(form.salary_day))
 if (day < 1 || day > 28) return seterror("salary day must be between 1 and 28")
-const confirmed = wallet ? wallet.last_confirmed_month : today.getDate() >= day ? monthkey : null
+const confirmed = wallet ? wallet.last_confirmed_month : dayofmonth >= day ? monthkey : null
 const res = await fetch("/api/wallet", {
 method: "PUT",
 headers: jsonheaders,
@@ -143,17 +130,25 @@ e.preventDefault()
 seterror("")
 const target = Number(goaltarget)
 if (!goalname.trim() || !(target > 0)) return
-const res = await fetch("/api/goals", { method: "POST", headers: jsonheaders, body: JSON.stringify({ name: goalname.trim(), target }) })
+const res = await fetch("/api/goals", { method: "POST", headers: jsonheaders, body: JSON.stringify({ name: goalname.trim(), target, deadline: goaldeadline || null, priority: Number(goalpriority) }) })
 if (!res.ok) return seterror((await res.json()).error || "could not add goal")
 setgoalname("")
 setgoaltarget("")
+setgoaldeadline("")
+setgoalpriority("2")
+await load()
+}
+const changegoal = async (id: number, changes: { deadline?: string | null, priority?: number }) => {
+seterror("")
+const res = await fetch("/api/goals", { method: "PATCH", headers: jsonheaders, body: JSON.stringify({ id, ...changes }) })
+if (!res.ok) return seterror((await res.json()).error || "could not update goal")
 await load()
 }
 const removegoal = async (id: number) => {
 const res = await fetch(`/api/goals?id=${id}`, { method: "DELETE" })
 if (res.ok) await load()
 }
-const bought = async (g: goal) => {
+const bought = async (g: Goal) => {
 if (!window.confirm(`Mark "${g.name}" as bought? ₹ ${inr(g.target)} will be taken from your wallet.`)) return
 seterror("")
 const res = await fetch("/api/wallet", { method: "PATCH", headers: jsonheaders, body: JSON.stringify({ amount: -g.target }) })
@@ -245,9 +240,9 @@ Not yet
 </div>
 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 mb-6">
 <div className="p-4 rounded-xl bg-muted/30 border border-border/40">
-<p className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">Held back each month</p>
+<p className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">Held back until payday</p>
 <p className="text-xl font-bold tabular-nums mt-1">₹ {inr(reserved)}</p>
-<p className="text-[11px] text-muted-foreground mt-1">bills, groceries, petrol, savings, other</p>
+<p className="text-[11px] text-muted-foreground mt-1">what is left of this month&apos;s bills, groceries, petrol, savings, other</p>
 </div>
 <div className="p-4 rounded-xl bg-primary/10 border border-primary/20">
 <p className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">Safe to spend</p>
@@ -271,13 +266,25 @@ Not yet
 </div>
 <div>
 <h2 className="text-lg sm:text-xl font-bold tracking-tight">Your goals</h2>
-<p className="text-xs text-muted-foreground">Goals fill in the order you add them, and only from safe-to-spend money.</p>
+<p className="text-xs text-muted-foreground">Goals with the nearest date fill first, and only from safe-to-spend money. <Link href="/dashboard/future" className="font-semibold text-foreground underline underline-offset-2">See when you will reach them</Link></p>
 </div>
 </div>
-<form onSubmit={addgoal} className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+<form onSubmit={addgoal} className="grid grid-cols-1 sm:grid-cols-2 gap-3">
 <input value={goalname} onChange={(e) => setgoalname(e.target.value)} placeholder="What do you want to buy?" required className={inputclass} />
 <input type="number" min="1" step="any" value={goaltarget} onChange={(e) => setgoaltarget(e.target.value)} placeholder="Price (₹)" required className={inputclass} />
-<button type="submit" className={btnprimary}>
+<label className="space-y-1.5">
+<span className="block text-xs font-semibold text-muted-foreground">Needed by (optional)</span>
+<input type="date" min={todayiso} value={goaldeadline} onChange={(e) => setgoaldeadline(e.target.value)} className={inputclass} />
+</label>
+<label className="space-y-1.5">
+<span className="block text-xs font-semibold text-muted-foreground">How important is it?</span>
+<select value={goalpriority} onChange={(e) => setgoalpriority(e.target.value)} className={inputclass}>
+<option value="1">Must have</option>
+<option value="2">Want it</option>
+<option value="3">Nice to have</option>
+</select>
+</label>
+<button type="submit" className={`${btnprimary} sm:col-span-2`}>
 <Plus className="w-4 h-4" />
 <span>Add goal</span>
 </button>
@@ -311,6 +318,17 @@ Not yet
 <p className="text-xs font-semibold">
 {g.ready ? "You can buy this safely without touching your monthly plans" : `₹ ${inr(g.target - g.used)} more to go · ${g.pct.toFixed(0)}%`}
 </p>
+<div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+<label className="flex items-center gap-1.5">
+<span>Needed by</span>
+<input type="date" value={g.deadline ?? ""} onChange={(e) => changegoal(g.id, { deadline: e.target.value || null })} className="h-8 px-2 rounded-lg border border-input bg-background text-foreground" />
+</label>
+<select aria-label={`Importance of ${g.name}`} value={g.priority} onChange={(e) => changegoal(g.id, { priority: Number(e.target.value) })} className="h-8 px-2 rounded-lg border border-input bg-background text-foreground">
+<option value={1}>Must have</option>
+<option value={2}>Want it</option>
+<option value={3}>Nice to have</option>
+</select>
+</div>
 </li>
 ))}
 </ul>

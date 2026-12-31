@@ -4,10 +4,12 @@ import Link from "next/link"
 import { usePathname } from "next/navigation"
 import { useEffect, useState, type ReactNode } from "react";
 import { useTheme } from "next-themes";
-import { Clock, ReceiptText, Wallet, Sun, Moon } from "lucide-react";
+import { Clock, MessageCircle, ReceiptText, TrendingUp, Wallet, Sun, Moon } from "lucide-react";
 const links = [
 { href: "/dashboard", label: "Home", icon: Wallet },
 { href: "/dashboard/expenses", label: "Expenses", icon: ReceiptText },
+{ href: "/dashboard/future", label: "Future", icon: TrendingUp },
+{ href: "/dashboard/coach", label: "Coach", icon: MessageCircle },
 { href: "/dashboard/history", label: "History", icon: Clock },
 ]
 export default function DashboardLayout({ children }: { children: ReactNode }) {
@@ -28,7 +30,7 @@ return (
 <div className="min-h-screen bg-background text-foreground">
 <nav className="border-b border-border/40 bg-card">
 <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 h-14 flex items-center justify-between gap-3">
-<div className="flex min-w-0 flex-1 items-center gap-2 overflow-x-auto">
+<div className="flex min-w-0 flex-1 items-center gap-1 sm:gap-2 overflow-x-auto">
 {links.map((l) => {
 const active = pathname === l.href
 const Icon = l.icon
@@ -36,10 +38,10 @@ return (
 <Link
 key={l.href}
 href={l.href}
-className={`flex items-center gap-2 px-4 py-2 rounded-full text-sm font-semibold whitespace-nowrap transition-colors ${active ? "bg-primary text-primary-foreground" : "text-muted-foreground hover:text-foreground hover:bg-muted"}`}
+className={`flex items-center gap-2 px-3 sm:px-4 py-2 rounded-full text-sm font-semibold whitespace-nowrap transition-colors ${active ? "bg-primary text-primary-foreground" : "text-muted-foreground hover:text-foreground hover:bg-muted"}`}
 >
 <Icon className="w-4 h-4" />
-<span>{l.label}</span>
+<span className={active ? "" : "sr-only sm:not-sr-only"}>{l.label}</span>
 </Link>
 )
 })}
@@ -56,12 +58,12 @@ className={`flex items-center gap-2 px-4 py-2 rounded-full text-sm font-semibold
     {isDark ? (
       <>
         <Sun className="w-4 h-4 text-amber-500" />
-        <span>Light</span>
+        <span className="hidden sm:inline">Light</span>
       </>
     ) : (
       <>
         <Moon className="w-4 h-4 text-indigo-500" />
-        <span>Dark</span>
+        <span className="hidden sm:inline">Dark</span>
       </>
     )}
   </button>
