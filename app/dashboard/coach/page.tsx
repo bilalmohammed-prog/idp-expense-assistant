@@ -100,7 +100,7 @@ function Chat({ isSample, onSaved }: { isSample: boolean; onSaved: () => Promise
     <section className={`${card} flex flex-col min-h-[70vh]`}>
       <h1 className="text-xl font-bold tracking-tight">Money coach</h1>
       <p className="text-sm text-muted-foreground mt-1">
-        Ask about your spending or plan something new. Your wallet, goals and spending summary are sent to Claude, an AI by Anthropic, to answer.
+        Ask about your spending or plan something new. Your wallet, goals and spending summary are sent to Gemini, an AI by Google, to answer. On its free plan, Google may use them to improve its products.
       </p>
       <div className="flex-1 py-6 space-y-5" aria-live="polite">
         {turns.length === 0 && (

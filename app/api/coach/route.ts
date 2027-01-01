@@ -1,10 +1,10 @@
-import Anthropic from "@anthropic-ai/sdk";
+import { GoogleGenAI, type Interactions } from "@google/genai";
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { createClient } from "@/lib/supabase/server";
-import { COACH_SYSTEM, coachTools } from "@/lib/finance/coach-tools";
+import { COACH_SYSTEM, type CoachTool, coachTools } from "@/lib/finance/coach-tools";
 import type { CoachEvent } from "@/lib/finance/coach-types";
-import { dayOf } from "@/lib/finance/engine";
+import { dayOf, isoOf } from "@/lib/finance/engine";
 import { toExpense, toGoal, toWallet } from "@/lib/finance/rows";
 import { sampleData } from "@/lib/finance/sample";
 
@@ -19,8 +19,8 @@ const body = z.object({
     .refine((m) => m[0].role === "user" && m.at(-1)!.role === "user"),
 });
 
-// Best-effort brake on API spend. It is per server instance, so set a spend limit
-// in the Claude Console too before opening this to the public.
+// Best-effort brake so one person can't use up the shared Gemini quota. It is per
+// server instance, and Google's own limits apply to the whole project.
 const HOURLY_LIMIT = 30;
 const recent = new Map<string, number[]>();
 function overLimit(userId: string) {
@@ -33,6 +33,63 @@ function overLimit(userId: string) {
 }
 
 const fail = (error: string, status: number) => NextResponse.json({ error }, { status });
+
+const NOT_CONNECTED = "The coach isn't connected yet. Whoever runs this app needs to set a working GEMINI_API_KEY on the server.";
+// Stronger free models (such as gemini-helium) were often overloaded when this was
+// chosen: over 20 seconds per call, or a 503. Set GEMINI_MODEL to try another.
+const MODEL = process.env.GEMINI_MODEL || "gemini-3.5-flash-lite";
+const MAX_ROUNDS = 8;
+
+/** Lets Gemini call the coach's tools until it has an answer. */
+async function answer(
+  apiKey: string,
+  messages: z.infer<typeof body>["messages"],
+  tools: CoachTool[],
+  signal: AbortSignal,
+): Promise<CoachEvent> {
+  const client = new GoogleGenAI({ apiKey });
+  const history: Interactions.Step[] = messages.map((m) => ({
+    type: m.role === "user" ? "user_input" : "model_output",
+    content: [{ type: "text", text: m.content }],
+  }));
+  for (let round = 0; round < MAX_ROUNDS; round++) {
+    const reply = await client.interactions.create(
+      {
+        model: MODEL,
+        store: false, // don't keep a stored copy of someone's finances between calls
+        system_instruction: `${COACH_SYSTEM}\n\nToday is ${isoOf(dayOf(Date.now()))}.`,
+        generation_config: { thinking_level: "medium", max_output_tokens: 16000 },
+        tools: tools.map(({ name, description, parameters }) => ({ type: "function" as const, name, description, parameters })),
+        input: history,
+      },
+      { signal, timeout: 40_000 },
+    );
+    const steps = reply.steps ?? [];
+    const calls = steps.filter((s) => s.type === "function_call");
+    if (reply.status === "completed" && !calls.length) {
+      const text = reply.output_text?.trim();
+      if (text) return { type: "text", text };
+      break;
+    }
+    if (!calls.length || (reply.status !== "requires_action" && reply.status !== "completed")) break;
+    // Google needs its own steps back exactly as it sent them.
+    history.push(...steps);
+    for (const { id, name, arguments: input } of calls) {
+      let result: string;
+      let is_error = false;
+      try {
+        const tool = tools.find((t) => t.name === name);
+        if (!tool) throw new Error(`Unknown tool: ${name}`);
+        result = tool.call(input);
+      } catch (err) {
+        is_error = true;
+        result = err instanceof Error ? err.message : "The tool failed.";
+      }
+      history.push({ type: "function_result", call_id: id, name, is_error, result: [{ type: "text", text: result }] });
+    }
+  }
+  return { type: "error", text: "The coach couldn't finish that answer. Try a simpler question." };
+}
 
 export async function POST(req: Request) {
   const supabase = await createClient();
@@ -66,37 +123,18 @@ export async function POST(req: Request) {
         if (!abort.signal.aborted) controller.enqueue(encoder.encode(`${JSON.stringify(event)}\n`));
       };
       try {
-        const client = new Anthropic();
-        const final = await client.beta.messages.toolRunner(
-          {
-            model: "claude-opus-5-6",
-            max_tokens: 16000,
-            max_iterations: 8,
-            output_config: { effort: "medium" },
-            system: COACH_SYSTEM,
-            cache_control: { type: "ephemeral" },
-            tools: coachTools(data, today, emit),
-            messages: parsed.data.messages,
-            // If a safety check declines by mistake, another model answers instead.
-            betas: ["server-side-fallback-2026-07-01"],
-            fallbacks: "default",
-            thread: false, // don't keep a stored copy of someone's finances between calls
-          },
-          { signal: abort.signal },
-        );
-        const text = final.content.flatMap((b) => (b.type === "text" ? [b.text] : [])).join("").trim();
-        if (final.stop_reason === "end_turn" && text) emit({ type: "text", text });
-        else if (final.stop_reason === "refusal") emit({ type: "error", text: "The coach can't help with that one. Try asking about your spending or goals." });
-        else emit({ type: "error", text: "The coach couldn't finish that answer. Try a simpler question." });
+        const apiKey = process.env.GEMINI_API_KEY;
+        if (!apiKey) return emit({ type: "error", text: NOT_CONNECTED });
+        emit(await answer(apiKey, parsed.data.messages, coachTools(data, today, emit), abort.signal));
       } catch (err) {
         if (!abort.signal.aborted) {
           console.error("coach failed:", err);
+          const { status, message = "" } = err as { status?: number; message?: string };
           let text = "The coach is unavailable right now. Try again in a minute.";
-          if (err instanceof Anthropic.AuthenticationError || !(err instanceof Anthropic.APIError)) {
-            text = "The coach isn't connected yet. Whoever runs this app needs to set up a Claude API key on the server.";
-          } else if (err instanceof Anthropic.RateLimitError) {
-            text = "The coach is busy. Try again in a minute.";
-          }
+          // Google answers 400, not 401, when the key itself is wrong.
+          if (status === 401 || status === 403 || (status === 400 && /api key/i.test(message))) text = NOT_CONNECTED;
+          else if (status === 429) text = "The coach has reached its free usage limit. Try again in a minute, or tomorrow if it keeps happening.";
+          else if (status === 503) text = "Google's AI is overloaded right now. Try again in a minute.";
           emit({ type: "error", text });
         }
       } finally {

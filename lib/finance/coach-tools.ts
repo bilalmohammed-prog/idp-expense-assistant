@@ -1,4 +1,3 @@
-import { betaZodTool } from "@anthropic-ai/sdk/helpers/beta/zod";
 import { z } from "zod";
 import {
   type Expense, type Goal, type GoalForecast, type Wallet,
@@ -14,7 +13,7 @@ The app has a forecasting engine that simulates the user's future from their rea
 
 How to work:
 - Call get_overview first in a conversation, and again if you need current figures.
-- For "can I afford X" use check_purchase. For "how do I reach X" use plan_goals, passing the new goal if it isn't saved yet.
+- For "can I afford X" use check_purchase. For "how do I reach X" or "plan X" use plan_goals, passing the new goal if it isn't saved yet, and tell the user the date, the chance and any cuts it found. Always do this before offer_goal.
 - When the user wants a new goal, call offer_goal. When a plan with spending cuts suits them, call offer_limits. Both only show a card the user can accept. You cannot save or change anything yourself, so never say you have.
 - If a goal has no price or date and you need one, ask for it, or state the assumption you made.
 
@@ -30,6 +29,29 @@ const newGoals = z
   .optional()
   .describe("Goals to include that are not saved yet. Do not repeat saved goals.");
 
+export type CoachTool = {
+  name: string;
+  description: string;
+  parameters: Record<string, unknown>;
+  /** Checks the model's input before running. Throws a readable error if it is wrong. */
+  call: (input: unknown) => string;
+};
+
+function tool<S extends z.ZodType>(t: { name: string; description: string; inputSchema: S; run: (input: z.output<S>) => string }): CoachTool {
+  const parameters: Record<string, unknown> = { ...z.toJSONSchema(t.inputSchema) };
+  delete parameters.$schema;
+  return {
+    name: t.name,
+    description: t.description,
+    parameters,
+    call: (input) => {
+      const parsed = t.inputSchema.safeParse(input);
+      if (!parsed.success) throw new Error(`Invalid input: ${z.prettifyError(parsed.error)}`);
+      return t.run(parsed.data);
+    },
+  };
+}
+
 const round = Math.round;
 const iso = (d: number | null) => (d === null ? "not within the forecast period" : isoOf(d));
 const goalView = (g: GoalForecast) => ({
@@ -42,7 +64,7 @@ export function coachTools(
   data: { wallet: Wallet; goals: Goal[]; expenses: Expense[] },
   today: number,
   emit: (e: CoachEvent) => void,
-) {
+): CoachTool[] {
   const { wallet, goals, expenses } = data;
   const model = buildModel(wallet, expenses, today);
   const withNew = (extra?: z.infer<typeof goalInput>[]): Goal[] => [
@@ -68,7 +90,7 @@ export function coachTools(
   };
 
   return [
-    betaZodTool({
+    tool({
       name: "get_overview",
       description: "Today's date, wallet, salary, expected monthly spending by category, spending patterns, and the forecast date for each saved goal.",
       inputSchema: z.object({}),
@@ -93,7 +115,7 @@ export function coachTools(
         });
       },
     }),
-    betaZodTool({
+    tool({
       name: "what_if",
       description: "Forecast goal dates if the user spends less in some categories. Use the category names from get_overview.",
       inputSchema: z.object({
@@ -113,7 +135,7 @@ export function coachTools(
         });
       },
     }),
-    betaZodTool({
+    tool({
       name: "check_purchase",
       description: "Whether the user can afford a one-off purchase today, and how much it delays each saved goal.",
       inputSchema: z.object({ amount: z.number().positive() }),
@@ -130,7 +152,7 @@ export function coachTools(
         });
       },
     }),
-    betaZodTool({
+    tool({
       name: "plan_goals",
       description: "Find the smallest spending cuts that meet every goal deadline with 80% confidence, and say which goals can't make it.",
       inputSchema: z.object({ new_goals: newGoals }),
@@ -139,7 +161,7 @@ export function coachTools(
         return JSON.stringify(planView(new_goals).view);
       },
     }),
-    betaZodTool({
+    tool({
       name: "offer_goal",
       description: "Show the user a card to save a new goal. Nothing is saved unless they accept.",
       inputSchema: goalInput,
@@ -148,7 +170,7 @@ export function coachTools(
         return "Card shown. Not saved yet: the user has to accept it.";
       },
     }),
-    betaZodTool({
+    tool({
       name: "offer_limits",
       description: "Show the user a card to set the monthly spending limits from plan_goals. Pass the same new_goals you planned with. Nothing is saved unless they accept.",
       inputSchema: z.object({ new_goals: newGoals }),

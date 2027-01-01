@@ -24,8 +24,3 @@ grant select, insert, update, delete on public.budgets to authenticated;
 
 -- Refresh the API's view of the schema.
 notify pgrst, 'reload schema';
-
--- Check: expenditure and goals are read without a user filter in the app, so both
--- must show rowsecurity = true here or users can see each other's data.
-select tablename, rowsecurity from pg_tables
-where schemaname = 'public' and tablename in ('expenditure', 'goals', 'wallet', 'budgets');
